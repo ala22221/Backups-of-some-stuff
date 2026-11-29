@@ -180,7 +180,6 @@ local function LoadCustomAsset(asset)
 end
 
 -- Model Loading
--- Keeps the Roblox asset ID fix.
 -- Supports numeric IDs, rbxassetid:// IDs, and GitHub model URLs.
 
 local function GetGitModel(ModelUrl, ModelName)
@@ -327,7 +326,6 @@ local function loadSound(soundData)
 end
 
 -- Original DripCapybara Movement
--- Uses Model:PivotTo() and the original RunService.Stepped movement.
 
 local function dragEntity(entityModel, position, speed)
     local entityConnections = EntityConnections[entityModel]
@@ -549,49 +547,79 @@ Spawner.runEntity = function(entityTable)
         return
     end
 
-    -- Original DripCapybara Node Collection
-    -- PathfindNodes:GetChildren(), or a fake node at RoomExit.
+    -- Node Collection
+    -- Uses PathfindNodes when available.
+    -- Otherwise uses RoomEntrance -> RoomExit.
 
     local nodes = {}
+    local rooms = currentRooms:GetChildren()
 
-    for _, room in next, currentRooms:GetChildren() do
+    -- Sort rooms numerically
+
+    table.sort(rooms, function(a, b)
+        local na = tonumber(a.Name)
+        local nb = tonumber(b.Name)
+
+        if na and nb then
+            return na < nb
+        end
+
+        return a.Name < b.Name
+    end)
+
+    for _, room in ipairs(rooms) do
         local pathfindNodes = room:FindFirstChild("PathfindNodes")
 
         if pathfindNodes then
-            pathfindNodes = pathfindNodes:GetChildren()
-        else
-            local roomExit = room:WaitForChild("RoomExit", 5)
+            -- Normal PathfindNodes
 
-            if not roomExit then
-                warn("Spawner: RoomExit missing in room:", room.Name)
-                continue
+            local roomNodes = {}
+
+            for _, node in ipairs(pathfindNodes:GetDescendants()) do
+                if node:IsA("BasePart") then
+                    roomNodes[#roomNodes + 1] = node
+                end
             end
 
-            local fakeNode = Instance.new("Part")
-            fakeNode.Name = "1"
-            fakeNode.Anchored = true
-            fakeNode.CanCollide = false
-            fakeNode.Transparency = 1
-            fakeNode.CFrame = roomExit.CFrame
-                - Vector3.new(0, roomExit.Size.Y / 2, 0)
+            -- Sort nodes numerically
 
-            pathfindNodes = {fakeNode}
-        end
+            table.sort(roomNodes, function(a, b)
+                local na = tonumber(a.Name)
+                local nb = tonumber(b.Name)
 
-        table.sort(pathfindNodes, function(a, b)
-            local na = tonumber(a.Name)
-            local nb = tonumber(b.Name)
+                if na and nb then
+                    return na < nb
+                end
 
-            if na and nb then
-                return na < nb
-            end
+                return a.Name < b.Name
+            end)
 
-            return a.Name < b.Name
-        end)
-
-        for _, node in next, pathfindNodes do
-            if node:IsA("BasePart") then
+            for _, node in ipairs(roomNodes) do
                 nodes[#nodes + 1] = node
+            end
+        else
+            -- Fallback: RoomEntrance -> RoomExit
+
+            local entrance =
+                room:FindFirstChild("RoomEntrance", true)
+                or room:FindFirstChild("RoomStart", true)
+
+            local exit =
+                room:FindFirstChild("RoomExit", true)
+                or room:FindFirstChild("RoomEnd", true)
+
+            if entrance
+                and exit
+                and entrance:IsA("BasePart")
+                and exit:IsA("BasePart") then
+
+                nodes[#nodes + 1] = entrance
+                nodes[#nodes + 1] = exit
+            else
+                warn(
+                    "Spawner: No PathfindNodes or entrance/exit in room:",
+                    room.Name
+                )
             end
         end
     end
@@ -627,7 +655,7 @@ Spawner.runEntity = function(entityTable)
 
     local heightOffset = 3.5 + (config.HeightOffset or 0)
 
-    -- Original spawn position: 50 studs from the first/last node.
+    -- Spawn 50 studs from the first/last node.
 
     entityModel:PivotTo(
         nodes[startNodeIndex].CFrame
@@ -940,7 +968,7 @@ Spawner.runEntity = function(entityTable)
 
     task.spawn(entityTable.Debug.OnEntityStartMoving)
 
-    -- Original DripCapybara Cycles
+    -- Backwards Movement
 
     if config.BackwardsMovement then
         local inverseNodes = {}
@@ -951,6 +979,8 @@ Spawner.runEntity = function(entityTable)
 
         nodes = inverseNodes
     end
+
+    -- Cycles
 
     local cyclesConfig = config.Cycles or {
         Min = 1,
@@ -1032,11 +1062,7 @@ Spawner.runEntity = function(entityTable)
 
     -- Cleanup
 
-    if entityModel.Parent then
-        cleanupEntity(entityModel, entityTable)
-    else
-        cleanupEntity(entityModel, entityTable)
-    end
+    cleanupEntity(entityModel, entityTable)
 end
 
 -- Jumpscare
