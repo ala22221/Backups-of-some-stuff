@@ -180,6 +180,8 @@ local function LoadCustomAsset(asset)
 end
 
 -- Model Loading
+-- Keeps the Roblox asset ID fix.
+-- Supports numeric IDs, rbxassetid:// IDs, and GitHub model URLs.
 
 local function GetGitModel(ModelUrl, ModelName)
     ModelUrl = tostring(ModelUrl)
@@ -324,216 +326,72 @@ local function loadSound(soundData)
     return sound
 end
 
--- Room Sorting
+-- Original DripCapybara Movement
+-- Uses Model:PivotTo() and the original RunService.Stepped movement.
 
-local function sortRooms(rooms)
-    table.sort(rooms, function(a, b)
-        local na = tonumber(a.Name)
-        local nb = tonumber(b.Name)
+local function dragEntity(entityModel, position, speed)
+    local entityConnections = EntityConnections[entityModel]
 
-        if na and nb then
-            return na < nb
-        elseif na then
-            return true
-        elseif nb then
-            return false
-        end
-
-        return a.Name < b.Name
-    end)
-
-    return rooms
-end
-
--- Current DOORS Node Sorting
-
-local function sortPathfindNodes(nodes)
-    table.sort(nodes, function(a, b)
-        local na = tonumber(a.Name)
-        local nb = tonumber(b.Name)
-
-        if na and nb then
-            return na < nb
-        elseif na then
-            return true
-        elseif nb then
-            return false
-        end
-
-        return a.Name < b.Name
-    end)
-
-    return nodes
-end
-
--- Collect Room Nodes
--- Current DOORS: PathfindNodes
--- Hotel - Vision: Vynixu's original Nodes:GetChildren() sorting
-
-local function collectRoomNodes(room)
-    local roomNodes = {}
-
-    -- Current DOORS
-
-    local pathfindNodes = room:FindFirstChild("PathfindNodes")
-
-    if pathfindNodes then
-        for _, node in ipairs(pathfindNodes:GetDescendants()) do
-            if node:IsA("BasePart") then
-                roomNodes[#roomNodes + 1] = node
-            end
-        end
-
-        sortPathfindNodes(roomNodes)
-
-        if #roomNodes > 0 then
-            return roomNodes
-        end
-    end
-
-    -- Hotel - Vision (Vynixu)
-
-    local hotelNodes = room:FindFirstChild("Nodes")
-
-    if hotelNodes then
-        roomNodes = hotelNodes:GetChildren()
-
-        table.sort(roomNodes, function(a, b)
-            return a.Name < b.Name
-        end)
-
-        for i = #roomNodes, 1, -1 do
-            if not roomNodes[i]:IsA("BasePart") then
-                table.remove(roomNodes, i)
-            end
-        end
-
-        if #roomNodes > 0 then
-            return roomNodes
-        end
-    end
-
-    -- Fallback
-
-    local startNode = room:FindFirstChild("RoomStart")
-    local endNode = room:FindFirstChild("RoomEnd")
-
-    if startNode and startNode:IsA("BasePart") then
-        roomNodes[#roomNodes + 1] = startNode
-    end
-
-    if endNode and endNode:IsA("BasePart") then
-        roomNodes[#roomNodes + 1] = endNode
-    end
-
-    return roomNodes
-end
-
--- Collect Complete Route
-
-local function collectRoute(currentRooms)
-    local route = {}
-
-    local rooms = sortRooms(currentRooms:GetChildren())
-
-    for _, room in ipairs(rooms) do
-        local roomNodes = collectRoomNodes(room)
-
-        for _, node in ipairs(roomNodes) do
-            if node.Parent and node:IsDescendantOf(currentRooms) then
-                route[#route + 1] = node
-            end
-        end
-    end
-
-    return route
-end
-
--- Movement
--- Vynixu-style RunService.Stepped movement.
--- Moves the complete model while preserving its rotation.
-
-local function dragEntity(entityModel, destination, speed)
-    if not entityModel or not entityModel.Parent
-        or not entityModel.PrimaryPart then
+    if not entityConnections then
         return false
     end
 
-    speed = tonumber(speed) or 0
-
-    if speed <= 0 then
-        warn("Spawner: Invalid movement speed:", speed)
-        return false
-    end
-
-    local connections = EntityConnections[entityModel]
-
-    if not connections then
-        return false
-    end
-
-    if connections.Drag then
-        connections.Drag:Disconnect()
-        connections.Drag = nil
+    if entityConnections.movementNode then
+        entityConnections.movementNode:Disconnect()
+        entityConnections.movementNode = nil
     end
 
     local reached = false
     local valid = true
 
-    connections.Drag = RS.Stepped:Connect(function(_, deltaTime)
-        if not entityModel.Parent
-            or not entityModel.PrimaryPart
-            or entityModel:GetAttribute("NoAI") then
+    entityConnections.movementNode = RS.Stepped:Connect(function(_, step)
+        if entityModel.Parent
+            and entityModel.PrimaryPart
+            and not entityModel:GetAttribute("NoAI") then
 
+            local rootPos = entityModel.PrimaryPart.Position
+            local diff = Vector3.new(
+                position.X,
+                position.Y,
+                position.Z
+            ) - rootPos
+
+            if diff.Magnitude > 0.1 then
+                entityModel:PivotTo(
+                    CFrame.new(
+                        rootPos
+                        + diff.Unit * math.min(
+                            step * speed,
+                            diff.Magnitude
+                        )
+                    )
+                )
+            else
+                reached = true
+
+                if entityConnections.movementNode then
+                    entityConnections.movementNode:Disconnect()
+                    entityConnections.movementNode = nil
+                end
+            end
+        else
             valid = false
             reached = true
 
-            if connections.Drag then
-                connections.Drag:Disconnect()
-                connections.Drag = nil
+            if entityConnections.movementNode then
+                entityConnections.movementNode:Disconnect()
+                entityConnections.movementNode = nil
             end
-
-            return
         end
-
-        local primary = entityModel.PrimaryPart
-        local currentPosition = primary.Position
-        local difference = destination - currentPosition
-        local distance = difference.Magnitude
-
-        if distance <= 0.1 then
-            reached = true
-
-            if connections.Drag then
-                connections.Drag:Disconnect()
-                connections.Drag = nil
-            end
-
-            return
-        end
-
-        local stepDistance = math.min(
-            deltaTime * speed,
-            distance
-        )
-
-        local nextPosition = currentPosition
-            + difference.Unit * stepDistance
-
-        local rotation = primary.CFrame - primary.Position
-
-        entityModel:SetPrimaryPartCFrame(
-            CFrame.new(nextPosition) * rotation
-        )
     end)
 
     repeat
-        task.wait()
+        task.wait(0.7)
     until reached
 
-    if connections.Drag then
-        connections.Drag:Disconnect()
-        connections.Drag = nil
+    if entityConnections.movementNode then
+        entityConnections.movementNode:Disconnect()
+        entityConnections.movementNode = nil
     end
 
     return valid and entityModel.Parent ~= nil
@@ -600,7 +458,7 @@ Spawner.createEntity = function(config)
         return nil
     end
 
-    -- Apply Defaults Without Modifying DefaultConfig
+    -- Apply Defaults
 
     for i, v in pairs(DefaultConfig) do
         if config[i] == nil then
@@ -656,8 +514,6 @@ Spawner.createEntity = function(config)
     entityModel:SetAttribute("IsCustomEntity", true)
     entityModel:SetAttribute("NoAI", false)
 
-    -- Return Entity
-
     return {
         Model = entityModel,
 
@@ -693,18 +549,59 @@ Spawner.runEntity = function(entityTable)
         return
     end
 
-    -- Collect Initial Route
+    -- Original DripCapybara Node Collection
+    -- PathfindNodes:GetChildren(), or a fake node at RoomExit.
 
-    local nodes = collectRoute(currentRooms)
+    local nodes = {}
+
+    for _, room in next, currentRooms:GetChildren() do
+        local pathfindNodes = room:FindFirstChild("PathfindNodes")
+
+        if pathfindNodes then
+            pathfindNodes = pathfindNodes:GetChildren()
+        else
+            local roomExit = room:WaitForChild("RoomExit", 5)
+
+            if not roomExit then
+                warn("Spawner: RoomExit missing in room:", room.Name)
+                continue
+            end
+
+            local fakeNode = Instance.new("Part")
+            fakeNode.Name = "1"
+            fakeNode.Anchored = true
+            fakeNode.CanCollide = false
+            fakeNode.Transparency = 1
+            fakeNode.CFrame = roomExit.CFrame
+                - Vector3.new(0, roomExit.Size.Y / 2, 0)
+
+            pathfindNodes = {fakeNode}
+        end
+
+        table.sort(pathfindNodes, function(a, b)
+            local na = tonumber(a.Name)
+            local nb = tonumber(b.Name)
+
+            if na and nb then
+                return na < nb
+            end
+
+            return a.Name < b.Name
+        end)
+
+        for _, node in next, pathfindNodes do
+            if node:IsA("BasePart") then
+                nodes[#nodes + 1] = node
+            end
+        end
+    end
 
     if #nodes == 0 then
         warn("Spawner: No movement nodes found!")
         return
     end
 
-    print("Spawner: Initial route contains", #nodes, "nodes.")
-
-    -- Clone Entity
+    -- Spawn
 
     local entityModel = originalModel:Clone()
 
@@ -721,58 +618,24 @@ Spawner.runEntity = function(entityTable)
         return
     end
 
-    -- Backwards Movement
-
-    local backwards = config.BackwardsMovement == true
-
-    if backwards then
-        local inverseNodes = {}
-
-        for i = #nodes, 1, -1 do
-            inverseNodes[#inverseNodes + 1] = nodes[i]
-        end
-
-        nodes = inverseNodes
-    end
-
-    local heightOffset = 3.5 + (config.HeightOffset or 0)
-
-    -- Spawn At Latest Room's First Node
-    -- Uses LatestRoom.Value instead of nodes[1].
-    -- This prevents the entity from accidentally spawning at room 1.
-
-    local gameData = ReSt:FindFirstChild("GameData")
-    local latestRoom = gameData and gameData:FindFirstChild("LatestRoom")
-
-    local spawnRoom = latestRoom
-        and currentRooms:FindFirstChild(tostring(latestRoom.Value))
-
-    if not spawnRoom then
-        spawnRoom = currentRooms:FindFirstChild("0")
-    end
-
-    local spawnNodes = spawnRoom and collectRoomNodes(spawnRoom)
-
-    if not spawnNodes or #spawnNodes == 0 then
-        warn("Spawner: Could not find starting room nodes!")
-        safeDestroy(entityModel)
-        return
-    end
-
-    local spawnNode = backwards and spawnNodes[#spawnNodes] or spawnNodes[1]
-
-    entityModel:SetPrimaryPartCFrame(
-        spawnNode.CFrame
-        + Vector3.new(0, heightOffset, 0)
-    )
-
-    entityModel.Parent = workspace
+    local startNodeIndex = config.BackwardsMovement and #nodes or 1
+    local startNodeOffset = config.BackwardsMovement and -50 or 50
 
     EntityConnections[entityModel] = {}
 
     local connections = EntityConnections[entityModel]
 
-    -- Debug
+    local heightOffset = 3.5 + (config.HeightOffset or 0)
+
+    -- Original spawn position: 50 studs from the first/last node.
+
+    entityModel:PivotTo(
+        nodes[startNodeIndex].CFrame
+        * CFrame.new(0, 0, startNodeOffset)
+        + Vector3.new(0, heightOffset, 0)
+    )
+
+    entityModel.Parent = workspace
 
     task.spawn(entityTable.Debug.OnEntitySpawned)
 
@@ -831,7 +694,7 @@ Spawner.runEntity = function(entityTable)
 
     local enteredRooms = {}
 
-    connections.Movement = RS.Stepped:Connect(function()
+    connections.movementTick = RS.Stepped:Connect(function()
         if not entityModel.Parent
             or entityModel:GetAttribute("NoAI") then
             return
@@ -1077,7 +940,17 @@ Spawner.runEntity = function(entityTable)
 
     task.spawn(entityTable.Debug.OnEntityStartMoving)
 
-    -- Route Movement (Vynixu-style node traversal)
+    -- Original DripCapybara Cycles
+
+    if config.BackwardsMovement then
+        local inverseNodes = {}
+
+        for nodeIdx = #nodes, 1, -1 do
+            inverseNodes[#inverseNodes + 1] = nodes[nodeIdx]
+        end
+
+        nodes = inverseNodes
+    end
 
     local cyclesConfig = config.Cycles or {
         Min = 1,
@@ -1088,7 +961,10 @@ Spawner.runEntity = function(entityTable)
     local minCycles = math.max(1, tonumber(cyclesConfig.Min) or 1)
     local maxCycles = math.max(minCycles, tonumber(cyclesConfig.Max) or minCycles)
 
-    local totalCycles = math.random(minCycles, maxCycles)
+    local totalCycles = math.max(
+        math.random(minCycles, maxCycles),
+        1
+    )
 
     for cycle = 1, totalCycles do
         if not entityModel.Parent
@@ -1096,45 +972,23 @@ Spawner.runEntity = function(entityTable)
             break
         end
 
-        -- Refresh route to include newly loaded rooms
+        -- Forward Movement
 
-        local updatedNodes = collectRoute(currentRooms)
-
-        if #updatedNodes > 0 then
-            nodes = updatedNodes
-
-            if backwards then
-                local inverseNodes = {}
-
-                for i = #nodes, 1, -1 do
-                    inverseNodes[#inverseNodes + 1] = nodes[i]
-                end
-
-                nodes = inverseNodes
-            end
-        end
-
-        -- Vynixu's Forward Movement
-
-        for i = 1, #nodes do
+        for nodeIdx = 1, #nodes do
             if not entityModel.Parent
                 or entityModel:GetAttribute("NoAI") then
                 break
             end
 
-            local node = nodes[i]
+            local node = nodes[nodeIdx]
 
-            if node and node.Parent then
-                if config.BreakLights then
-                    runModuleEvent(
-                        {"breakLights", "shatter"},
-                        node.Parent.Parent
-                    )
-                end
+            if node then
+                local destination = node.Position
+                    + Vector3.new(0, heightOffset, 0)
 
                 dragEntity(
                     entityModel,
-                    node.Position + Vector3.new(0, heightOffset, 0),
+                    destination,
                     config.Speed
                 )
             end
@@ -1145,21 +999,24 @@ Spawner.runEntity = function(entityTable)
             break
         end
 
-        -- Vynixu's Rebound Movement
+        -- Rebound Movement
 
         if maxCycles > 1 then
-            for i = #nodes, 1, -1 do
+            for nodeIdx = #nodes, 1, -1 do
                 if not entityModel.Parent
                     or entityModel:GetAttribute("NoAI") then
                     break
                 end
 
-                local node = nodes[i]
+                local node = nodes[nodeIdx]
 
-                if node and node.Parent then
+                if node then
+                    local destination = node.Position
+                        + Vector3.new(0, heightOffset, 0)
+
                     dragEntity(
                         entityModel,
-                        node.Position + Vector3.new(0, heightOffset, 0),
+                        destination,
                         config.Speed
                     )
                 end
@@ -1175,7 +1032,11 @@ Spawner.runEntity = function(entityTable)
 
     -- Cleanup
 
-    cleanupEntity(entityModel, entityTable)
+    if entityModel.Parent then
+        cleanupEntity(entityModel, entityTable)
+    else
+        cleanupEntity(entityModel, entityTable)
+    end
 end
 
 -- Jumpscare
@@ -1367,7 +1228,9 @@ if not executorEnv.SpawnerSetup then
                 local clone = des:Clone()
 
                 task.defer(function()
-                    if parent.Parent and not parent:FindFirstChild("PathfindNodes") then
+                    if parent.Parent
+                        and not parent:FindFirstChild("PathfindNodes") then
+
                         clone.Parent = parent
                     else
                         safeDestroy(clone)
