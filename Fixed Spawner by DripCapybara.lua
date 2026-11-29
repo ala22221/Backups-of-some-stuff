@@ -1,3 +1,4 @@
+
 -- Services
 
 local Players = game:GetService("Players")
@@ -736,10 +737,32 @@ Spawner.runEntity = function(entityTable)
 
     local heightOffset = 3.5 + (config.HeightOffset or 0)
 
-    -- Spawn At First Node (Vynixu)
+    -- Spawn At Latest Room's First Node
+    -- Uses LatestRoom.Value instead of nodes[1].
+    -- This prevents the entity from accidentally spawning at room 1.
+
+    local gameData = ReSt:FindFirstChild("GameData")
+    local latestRoom = gameData and gameData:FindFirstChild("LatestRoom")
+
+    local spawnRoom = latestRoom
+        and currentRooms:FindFirstChild(tostring(latestRoom.Value))
+
+    if not spawnRoom then
+        spawnRoom = currentRooms:FindFirstChild("0")
+    end
+
+    local spawnNodes = spawnRoom and collectRoomNodes(spawnRoom)
+
+    if not spawnNodes or #spawnNodes == 0 then
+        warn("Spawner: Could not find starting room nodes!")
+        safeDestroy(entityModel)
+        return
+    end
+
+    local spawnNode = backwards and spawnNodes[#spawnNodes] or spawnNodes[1]
 
     entityModel:SetPrimaryPartCFrame(
-        nodes[1].CFrame
+        spawnNode.CFrame
         + Vector3.new(0, heightOffset, 0)
     )
 
