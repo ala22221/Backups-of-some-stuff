@@ -1,4 +1,3 @@
-
 -- Services
 
 local Players = game:GetService("Players")
@@ -13,30 +12,102 @@ local Plr = Players.LocalPlayer
 local Char = Plr.Character or Plr.CharacterAdded:Wait()
 local Hum = Char:WaitForChild("Humanoid")
 local Camera = workspace.CurrentCamera
-local legacyhotelmodule = ReSt:FindFirstChild("ClientModules") or ReSt.ModulesClient
 
 local StaticRushSpeed = 60
-
-local FindPartOnRayWithIgnoreList = workspace.FindPartOnRayWithIgnoreList
-local WorldToViewportPoint = Camera.WorldToViewportPoint
-
-local SelfModules = {
-    DefaultConfig = loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/DripCapybara/Test/main/Doors/Backup/DefaultConfig.lua"
-    ))(),
-}
-
-local ModuleScripts = {
-    ModuleEvents = require(legacyhotelmodule.Module_Events),
-    MainGame = require(Plr.PlayerGui.MainUI.Initiator.Main_Game),
-}
 
 local EntityConnections = {}
 local Spawner = {}
 
--- Shared death lock: only one entity handles a given character death.
--- It resets when the player respawns, allowing any remaining entity to kill again.
 local deathInProgress = false
+
+-- Default Configuration
+
+local DefaultConfig = {
+    Speed = 100,
+    DelayTime = 2,
+    HeightOffset = 0,
+
+    CanKill = true,
+    KillRange = 50,
+
+    BackwardsMovement = false,
+    BreakLights = true,
+
+    FlickerLights = {
+        true,
+        1,
+    },
+
+    Cycles = {
+        Min = 1,
+        Max = 1,
+        WaitTime = 2,
+    },
+
+    CamShake = {
+        true,
+        {5, 15, 0.1, 1},
+        100,
+    },
+
+    Jumpscare = {
+        false,
+        {},
+    },
+
+    CustomDialog = {},
+}
+
+-- Load Default Config
+
+local configSuccess, loadedConfig = pcall(function()
+    return loadstring(game:HttpGet(
+        "https://raw.githubusercontent.com/DripCapybara/Test/main/Doors/Backup/DefaultConfig.lua"
+    ))()
+end)
+
+if configSuccess and type(loadedConfig) == "table" then
+    for i, v in pairs(loadedConfig) do
+        DefaultConfig[i] = v
+    end
+end
+
+-- Module Loading
+
+local legacyhotelmodule =
+    ReSt:FindFirstChild("ClientModules")
+    or ReSt:FindFirstChild("ModulesClient")
+
+local ModuleScripts = {}
+
+if legacyhotelmodule then
+    local events = legacyhotelmodule:FindFirstChild("Module_Events")
+
+    if events then
+        local success, result = pcall(require, events)
+
+        if success then
+            ModuleScripts.ModuleEvents = result
+        else
+            warn("Spawner: Module_Events failed:", result)
+        end
+    end
+end
+
+task.spawn(function()
+    local playerGui = Plr:WaitForChild("PlayerGui")
+    local mainUI = playerGui:WaitForChild("MainUI")
+    local initiator = mainUI:WaitForChild("Initiator")
+    local mainGame = initiator:WaitForChild("Main_Game")
+
+    local success, result = pcall(require, mainGame)
+
+    if success then
+        ModuleScripts.MainGame = result
+    else
+        warn("Spawner: Main_Game failed:", result)
+    end
+end)
 
 -- Safe Destroy
 
@@ -46,7 +117,7 @@ local function safeDestroy(object)
     end
 end
 
--- Character
+-- Character Handling
 
 local function onCharacterAdded(char)
     Char = char
@@ -63,7 +134,7 @@ local function getPlayerRoot()
         or Char:FindFirstChild("Head")
 end
 
--- Asset Loader
+-- Asset Loading
 
 local function LoadCustomAsset(asset)
     if asset == nil then
@@ -83,38 +154,163 @@ local function LoadCustomAsset(asset)
 
     if assetString:match("^https?://") then
         local fileName = "CustomImage_" ..
-            tostring(math.abs(string.byte(assetString, 1) or 1)) .. ".txt"
+            tostring(math.random(1, 100000000)) .. ".txt"
 
-        local success = pcall(function()
-            if not isfile(fileName) then
-                writefile(fileName, game:HttpGet(assetString))
-            end
+        local success, result = pcall(function()
+            writefile(fileName, game:HttpGet(assetString))
         end)
 
         if success then
             local getAsset = getcustomasset or getsynasset
 
             if getAsset then
-                local ok, result = pcall(getAsset, fileName)
+                local ok, customAsset = pcall(getAsset, fileName)
 
                 if ok then
-                    return result
+                    return customAsset
                 end
             end
+        else
+            warn("Spawner: Image download failed:", result)
         end
     end
 
     return assetString
 end
 
--- Sound Loader
+-- Model Loading
+
+local function GetGitModel(ModelUrl, ModelName)
+    ModelUrl = tostring(ModelUrl)
+
+    -- Roblox Asset IDs
+
+    local assetId =
+        ModelUrl:match("^rbxassetid://(%d+)$")
+        or ModelUrl:match("^(%d+)$")
+        or ModelUrl:match("[?&]id=(%d+)")
+
+    if assetId then
+        local success, objects = pcall(function()
+            return game:GetObjects("rbxassetid://" .. assetId)
+        end)
+
+        if not success then
+            warn("Spawner: Roblox model loading failed:", objects)
+            return nil
+        end
+
+        local model = objects and objects[1]
+
+        if model then
+            model.Name = ModelName
+        end
+
+        return model
+    end
+
+    -- GitHub Blob URL Conversion
+
+    ModelUrl = ModelUrl:gsub(
+        "https://github.com/([^/]+)/([^/]+)/blob/",
+        "https://raw.githubusercontent.com/%1/%2/"
+    )
+
+    ModelUrl = ModelUrl:gsub("%?raw=true", "")
+
+    -- Validate URL
+
+    if not ModelUrl:match("^https?://") then
+        warn("Spawner: Invalid model URL:", ModelUrl)
+        return nil
+    end
+
+    -- Download Model
+
+    local success, response = pcall(function()
+        return game:HttpGet(ModelUrl)
+    end)
+
+    if not success then
+        warn("Spawner: HTTP download failed:", response)
+        return nil
+    end
+
+    -- Save Model
+
+    local fileName = ModelName .. ".rbxm"
+
+    local writeSuccess, writeError = pcall(function()
+        writefile(fileName, response)
+    end)
+
+    if not writeSuccess then
+        warn("Spawner: Model file saving failed:", writeError)
+        return nil
+    end
+
+    -- Convert File Into Custom Asset
+
+    local getAsset = getcustomasset or getsynasset
+
+    if not getAsset then
+        warn("Spawner: Missing custom asset function!")
+        return nil
+    end
+
+    local assetSuccess, asset = pcall(getAsset, fileName)
+
+    if not assetSuccess then
+        warn("Spawner: Custom asset loading failed:", asset)
+        return nil
+    end
+
+    -- Deserialize Model
+
+    local loadSuccess, objects = pcall(function()
+        return game:GetObjects(asset)
+    end)
+
+    if not loadSuccess then
+        warn("Spawner: Model deserialization failed:", objects)
+        return nil
+    end
+
+    local model = objects and objects[1]
+
+    if model then
+        model.Name = ModelName
+    end
+
+    return model
+end
+
+-- Sound Loading
 
 local function loadSound(soundData)
+    if type(soundData) ~= "table" or not soundData[1] then
+        return nil
+    end
+
     local sound = Instance.new("Sound")
     local soundId = tostring(soundData[1])
     local properties = soundData[2] or {}
 
-    for i, v in next, properties do
+    if soundId:find("rbxasset://") then
+        sound.SoundId = soundId
+    else
+        local id = soundId:match("rbxassetid://(%d+)")
+            or soundId:match("(%d+)")
+
+        if not id then
+            safeDestroy(sound)
+            return nil
+        end
+
+        sound.SoundId = "rbxassetid://" .. id
+    end
+
+    for i, v in pairs(properties) do
         if i ~= "SoundId" and i ~= "Parent" then
             pcall(function()
                 sound[i] = v
@@ -122,69 +318,9 @@ local function loadSound(soundData)
         end
     end
 
-    if soundId:find("rbxasset://") then
-        sound.SoundId = soundId
-    else
-        sound.SoundId = "rbxassetid://" .. soundId:gsub("%D", "")
-    end
-
     sound.Parent = workspace
+
     return sound
-end
-
--- Entity Movement
--- Move the entire model with PivotTo instead of tweening only its PrimaryPart.
--- This also works for models whose other parts are not welded to the PrimaryPart.
-
-local function dragEntity(entityModel, pos, speed)
-    if not entityModel or not entityModel.Parent or not entityModel.PrimaryPart then
-        return false
-    end
-
-    speed = tonumber(speed) or 0
-
-    if speed <= 0 then
-        warn("Spawner: Invalid movement speed:", speed)
-        return false
-    end
-
-    local startPivot = entityModel:GetPivot()
-    local distance = (startPivot.Position - pos).Magnitude
-
-    if distance <= 0.01 then
-        return true
-    end
-
-    local rotation = startPivot - startPivot.Position
-    local targetPivot = CFrame.new(pos) * rotation
-    local duration = math.max(distance / speed, 0.03)
-
-    local pivotValue = Instance.new("CFrameValue")
-    pivotValue.Value = startPivot
-
-    local changedConnection = pivotValue:GetPropertyChangedSignal("Value"):Connect(function()
-        if entityModel and entityModel.Parent then
-            entityModel:PivotTo(pivotValue.Value)
-        end
-    end)
-
-    local tween = TS:Create(
-        pivotValue,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear),
-        {Value = targetPivot}
-    )
-
-    tween:Play()
-    local playbackState = tween.Completed:Wait()
-
-    if changedConnection then
-        changedConnection:Disconnect()
-    end
-
-    tween:Destroy()
-    pivotValue:Destroy()
-
-    return playbackState == Enum.PlaybackState.Completed
 end
 
 -- Room Sorting
@@ -208,10 +344,10 @@ local function sortRooms(rooms)
     return rooms
 end
 
--- Node Sorting
+-- Current DOORS Node Sorting
 
-local function sortNodes(nodeList)
-    table.sort(nodeList, function(a, b)
+local function sortPathfindNodes(nodes)
+    table.sort(nodes, function(a, b)
         local na = tonumber(a.Name)
         local nb = tonumber(b.Name)
 
@@ -223,86 +359,76 @@ local function sortNodes(nodeList)
             return false
         end
 
-        return a:GetFullName() < b:GetFullName()
+        return a.Name < b.Name
     end)
 
-    return nodeList
+    return nodes
 end
 
--- Collect Nodes From Room
+-- Collect Room Nodes
+-- Current DOORS: PathfindNodes
+-- Hotel - Vision: Vynixu's original Nodes:GetChildren() sorting
 
 local function collectRoomNodes(room)
     local roomNodes = {}
-    local added = {}
-
-    local function add(node)
-        if node and node:IsA("BasePart") and not added[node] then
-            added[node] = true
-            roomNodes[#roomNodes + 1] = node
-        end
-    end
 
     -- Current DOORS
 
     local pathfindNodes = room:FindFirstChild("PathfindNodes")
 
     if pathfindNodes then
-        local found = {}
-
         for _, node in ipairs(pathfindNodes:GetDescendants()) do
             if node:IsA("BasePart") then
-                found[#found + 1] = node
+                roomNodes[#roomNodes + 1] = node
             end
         end
 
-        sortNodes(found)
+        sortPathfindNodes(roomNodes)
 
-        for _, node in ipairs(found) do
-            add(node)
+        if #roomNodes > 0 then
+            return roomNodes
         end
     end
 
-    -- Hotel - Vision
+    -- Hotel - Vision (Vynixu)
 
-    if #roomNodes == 0 then
-        local hotelNodes = room:FindFirstChild("Nodes")
+    local hotelNodes = room:FindFirstChild("Nodes")
 
-        if hotelNodes then
-            add(room:FindFirstChild("RoomStart"))
+    if hotelNodes then
+        roomNodes = hotelNodes:GetChildren()
 
-            local found = {}
+        table.sort(roomNodes, function(a, b)
+            return a.Name < b.Name
+        end)
 
-            for _, node in ipairs(hotelNodes:GetDescendants()) do
-                if node:IsA("BasePart") and tonumber(node.Name) then
-                    found[#found + 1] = node
-                end
+        for i = #roomNodes, 1, -1 do
+            if not roomNodes[i]:IsA("BasePart") then
+                table.remove(roomNodes, i)
             end
+        end
 
-            sortNodes(found)
-
-            for _, node in ipairs(found) do
-                add(node)
-            end
-
-            add(room:FindFirstChild("RoomEnd"))
+        if #roomNodes > 0 then
+            return roomNodes
         end
     end
 
     -- Fallback
 
-    if #roomNodes == 0 then
-        add(room:FindFirstChild("RoomStart"))
-        add(room:FindFirstChild("RoomEnd"))
+    local startNode = room:FindFirstChild("RoomStart")
+    local endNode = room:FindFirstChild("RoomEnd")
 
-        if #roomNodes == 0 then
-            add(room:FindFirstChild("RoomExit"))
-        end
+    if startNode and startNode:IsA("BasePart") then
+        roomNodes[#roomNodes + 1] = startNode
+    end
+
+    if endNode and endNode:IsA("BasePart") then
+        roomNodes[#roomNodes + 1] = endNode
     end
 
     return roomNodes
 end
 
--- Build Route
+-- Collect Complete Route
 
 local function collectRoute(currentRooms)
     local route = {}
@@ -317,91 +443,235 @@ local function collectRoute(currentRooms)
                 route[#route + 1] = node
             end
         end
-
-        if #roomNodes > 0 then
-            print(
-                "Spawner:",
-                room.Name,
-                "nodes:",
-                #roomNodes
-            )
-        end
     end
 
     return route
 end
 
+-- Movement
+-- Vynixu-style RunService.Stepped movement.
+-- Moves the complete model while preserving its rotation.
+
+local function dragEntity(entityModel, destination, speed)
+    if not entityModel or not entityModel.Parent
+        or not entityModel.PrimaryPart then
+        return false
+    end
+
+    speed = tonumber(speed) or 0
+
+    if speed <= 0 then
+        warn("Spawner: Invalid movement speed:", speed)
+        return false
+    end
+
+    local connections = EntityConnections[entityModel]
+
+    if not connections then
+        return false
+    end
+
+    if connections.Drag then
+        connections.Drag:Disconnect()
+        connections.Drag = nil
+    end
+
+    local reached = false
+    local valid = true
+
+    connections.Drag = RS.Stepped:Connect(function(_, deltaTime)
+        if not entityModel.Parent
+            or not entityModel.PrimaryPart
+            or entityModel:GetAttribute("NoAI") then
+
+            valid = false
+            reached = true
+
+            if connections.Drag then
+                connections.Drag:Disconnect()
+                connections.Drag = nil
+            end
+
+            return
+        end
+
+        local primary = entityModel.PrimaryPart
+        local currentPosition = primary.Position
+        local difference = destination - currentPosition
+        local distance = difference.Magnitude
+
+        if distance <= 0.1 then
+            reached = true
+
+            if connections.Drag then
+                connections.Drag:Disconnect()
+                connections.Drag = nil
+            end
+
+            return
+        end
+
+        local stepDistance = math.min(
+            deltaTime * speed,
+            distance
+        )
+
+        local nextPosition = currentPosition
+            + difference.Unit * stepDistance
+
+        local rotation = primary.CFrame - primary.Position
+
+        entityModel:SetPrimaryPartCFrame(
+            CFrame.new(nextPosition) * rotation
+        )
+    end)
+
+    repeat
+        task.wait()
+    until reached
+
+    if connections.Drag then
+        connections.Drag:Disconnect()
+        connections.Drag = nil
+    end
+
+    return valid and entityModel.Parent ~= nil
+end
+
+-- Event Helper
+
+local function runModuleEvent(names, ...)
+    local events = ModuleScripts.ModuleEvents
+
+    if not events then
+        return
+    end
+
+    for _, name in ipairs(names) do
+        local callback = events[name]
+
+        if type(callback) == "function" then
+            local success, err = pcall(callback, ...)
+
+            if not success then
+                warn("Spawner event error:", name, err)
+            end
+
+            return
+        end
+    end
+end
+
+-- Cleanup
+
+local function cleanupEntity(entityModel, entityTable)
+    local connections = EntityConnections[entityModel]
+
+    if connections then
+        for _, connection in pairs(connections) do
+            if connection and connection.Connected then
+                connection:Disconnect()
+            end
+        end
+
+        EntityConnections[entityModel] = nil
+    end
+
+    if entityModel then
+        safeDestroy(entityModel)
+    end
+
+    if entityTable and entityTable.Debug then
+        task.spawn(entityTable.Debug.OnEntityDespawned)
+    end
+end
+
 -- Create Entity
 
 Spawner.createEntity = function(config)
-    for i, v in next, SelfModules.DefaultConfig do
+    if type(config) ~= "table" then
+        warn("Spawner: Config must be a table!")
+        return nil
+    end
+
+    if config.Model == nil then
+        warn("Spawner: No model specified!")
+        return nil
+    end
+
+    -- Apply Defaults Without Modifying DefaultConfig
+
+    for i, v in pairs(DefaultConfig) do
         if config[i] == nil then
-            config[i] = v
+            if type(v) == "table" then
+                config[i] = table.clone(v)
+            else
+                config[i] = v
+            end
         end
     end
 
-    config.Speed = StaticRushSpeed / 100 * config.Speed
+    config.Speed = StaticRushSpeed / 100 * (tonumber(config.Speed) or 100)
 
-    local function GetGitModel(ModelUrl, ModelName)
-        if ModelUrl:match("rbxassetid://") then
-            local objects = game:GetObjects(ModelUrl)
-            return objects and objects[1]
-        end
-
-        if not isfile(ModelName .. ".txt") then
-            writefile(ModelName .. ".txt", game:HttpGet(ModelUrl))
-        end
-
-        local asset = (getcustomasset or getsynasset)(ModelName .. ".txt")
-        local objects = game:GetObjects(asset)
-        local model = objects and objects[1]
-
-        if model then
-            model.Name = ModelName
-        end
-
-        return model
-    end
+    -- Load Model
 
     local entityModel = GetGitModel(
         config.Model,
         "CustomModel_" .. tostring(math.random(1, 100000000))
     )
 
-    if entityModel and entityModel:IsA("Model") then
-        entityModel.PrimaryPart = entityModel.PrimaryPart
-            or entityModel:FindFirstChildWhichIsA("BasePart", true)
+    if not entityModel or not entityModel:IsA("Model") then
+        warn("Spawner: Model failed to load!")
+        safeDestroy(entityModel)
+        return nil
+    end
 
-        if entityModel.PrimaryPart then
-            entityModel.PrimaryPart.Anchored = true
+    -- PrimaryPart
 
-            if config.CustomName then
-                entityModel.Name = config.CustomName
-            end
+    local primaryPart = entityModel.PrimaryPart
+        or entityModel:FindFirstChildWhichIsA("BasePart", true)
 
-            entityModel:SetAttribute("IsCustomEntity", true)
-            entityModel:SetAttribute("NoAI", false)
+    if not primaryPart then
+        warn("Spawner: Model has no BasePart!")
+        safeDestroy(entityModel)
+        return nil
+    end
 
-            return {
-                Model = entityModel,
-                Config = config,
+    entityModel.PrimaryPart = primaryPart
+    primaryPart.Anchored = true
 
-                Debug = {
-                    OnEntitySpawned = function() end,
-                    OnEntityDespawned = function() end,
-                    OnEntityStartMoving = function() end,
-                    OnEntityFinishedRebound = function() end,
-                    OnEntityEnteredRoom = function() end,
-                    OnLookAtEntity = function() end,
-                    OnDeath = function() end
-                }
-            }
+    -- Entity Properties
+
+    if config.CustomName then
+        entityModel.Name = config.CustomName
+    end
+
+    for _, part in ipairs(entityModel:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
         end
     end
 
-    warn("Spawner: Failed to create entity model or PrimaryPart!")
-    safeDestroy(entityModel)
-    return nil
+    entityModel:SetAttribute("IsCustomEntity", true)
+    entityModel:SetAttribute("NoAI", false)
+
+    -- Return Entity
+
+    return {
+        Model = entityModel,
+
+        Config = config,
+
+        Debug = {
+            OnEntitySpawned = function() end,
+            OnEntityDespawned = function() end,
+            OnEntityStartMoving = function() end,
+            OnEntityFinishedRebound = function() end,
+            OnEntityEnteredRoom = function() end,
+            OnLookAtEntity = function() end,
+            OnDeath = function() end,
+        }
+    }
 end
 
 -- Run Entity
@@ -412,12 +682,17 @@ Spawner.runEntity = function(entityTable)
         return
     end
 
+    local config = entityTable.Config
+    local originalModel = entityTable.Model
+
     local currentRooms = workspace:FindFirstChild("CurrentRooms")
 
     if not currentRooms then
         warn("Spawner: CurrentRooms missing!")
         return
     end
+
+    -- Collect Initial Route
 
     local nodes = collectRoute(currentRooms)
 
@@ -428,9 +703,9 @@ Spawner.runEntity = function(entityTable)
 
     print("Spawner: Initial route contains", #nodes, "nodes.")
 
-    -- Spawn Model
+    -- Clone Entity
 
-    local entityModel = entityTable.Model:Clone()
+    local entityModel = originalModel:Clone()
 
     if not entityModel then
         return
@@ -445,77 +720,97 @@ Spawner.runEntity = function(entityTable)
         return
     end
 
-    local backwards = entityTable.Config.BackwardsMovement
-    local startIndex = backwards and #nodes or 1
-    local startOffset = backwards and -50 or 50
+    -- Backwards Movement
 
-    entityModel:PivotTo(
-        nodes[startIndex].CFrame
-        * CFrame.new(0, 0, startOffset)
-        + Vector3.new(
-            0,
-            3.5 + (entityTable.Config.HeightOffset or 0),
-            0
-        )
+    local backwards = config.BackwardsMovement == true
+
+    if backwards then
+        local inverseNodes = {}
+
+        for i = #nodes, 1, -1 do
+            inverseNodes[#inverseNodes + 1] = nodes[i]
+        end
+
+        nodes = inverseNodes
+    end
+
+    local heightOffset = 3.5 + (config.HeightOffset or 0)
+
+    -- Spawn At First Node (Vynixu)
+
+    entityModel:SetPrimaryPartCFrame(
+        nodes[1].CFrame
+        + Vector3.new(0, heightOffset, 0)
     )
 
     entityModel.Parent = workspace
 
     EntityConnections[entityModel] = {}
-    local entityConnections = EntityConnections[entityModel]
+
+    local connections = EntityConnections[entityModel]
+
+    -- Debug
 
     task.spawn(entityTable.Debug.OnEntitySpawned)
 
-    -- Mute on death screen
+    -- Death Screen Sound Protection
 
-    local PlayerGui = Plr:FindFirstChildOfClass("PlayerGui")
-    local MainUI = PlayerGui and PlayerGui:FindFirstChild("MainUI")
-    local Death = MainUI and MainUI:FindFirstChild("Death")
-    local HelpfulDialogue = Death and Death:FindFirstChild("HelpfulDialogue")
-    local DeathPanelDead = MainUI and MainUI:FindFirstChild("DeathPanelDead")
+    local playerGui = Plr:FindFirstChildOfClass("PlayerGui")
+    local mainUI = playerGui and playerGui:FindFirstChild("MainUI")
+    local death = mainUI and mainUI:FindFirstChild("Death")
+    local helpfulDialogue = death and death:FindFirstChild("HelpfulDialogue")
+    local deathPanel = mainUI and mainUI:FindFirstChild("DeathPanelDead")
 
-    local OnDeathScreen = false
+    local onDeathScreen = false
 
-    if HelpfulDialogue and HelpfulDialogue:IsA("GuiObject")
-        and DeathPanelDead and DeathPanelDead:IsA("GuiObject") then
+    if helpfulDialogue and helpfulDialogue:IsA("GuiObject")
+        and deathPanel and deathPanel:IsA("GuiObject") then
 
-        OnDeathScreen = HelpfulDialogue.Visible and not DeathPanelDead.Visible
+        onDeathScreen = helpfulDialogue.Visible and not deathPanel.Visible
     end
 
-    if CG:FindFirstChild("JumpscareGui") or OnDeathScreen then
-        for _, v in ipairs(entityModel:GetDescendants()) do
-            if v:IsA("Sound") and v.Playing then
-                v:Stop()
+    if CG:FindFirstChild("JumpscareGui") or onDeathScreen then
+        for _, sound in ipairs(entityModel:GetDescendants()) do
+            if sound:IsA("Sound") then
+                sound:Stop()
             end
         end
     end
 
     -- Flicker Lights
 
-    if entityTable.Config.FlickerLights
-        and entityTable.Config.FlickerLights[1] then
-
+    if config.FlickerLights and config.FlickerLights[1] then
         local gameData = ReSt:FindFirstChild("GameData")
         local latestRoom = gameData and gameData:FindFirstChild("LatestRoom")
+
         local flickerRoom = latestRoom
             and currentRooms:FindFirstChild(tostring(latestRoom.Value))
 
         if flickerRoom then
-            ModuleScripts.ModuleEvents.flicker(
+            runModuleEvent(
+                {"flicker", "flickerLights"},
                 flickerRoom,
-                entityTable.Config.FlickerLights[2]
+                config.FlickerLights[2]
             )
         end
     end
 
-    task.wait(entityTable.Config.DelayTime or 0)
+    -- Delay
+
+    task.wait(config.DelayTime or 0)
+
+    if not entityModel.Parent then
+        cleanupEntity(entityModel, entityTable)
+        return
+    end
 
     -- Movement Detection
 
     local enteredRooms = {}
 
-    entityConnections.movementTick = RS.Stepped:Connect(function()
-        if not entityModel.Parent or entityModel:GetAttribute("NoAI") then
+    connections.Movement = RS.Stepped:Connect(function()
+        if not entityModel.Parent
+            or entityModel:GetAttribute("NoAI") then
             return
         end
 
@@ -525,32 +820,37 @@ Spawner.runEntity = function(entityTable)
             return
         end
 
-        local entityPos = entityModel.PrimaryPart.Position
-        local rootPos = playerRoot.Position
+        local entityPosition = entityModel.PrimaryPart.Position
+        local playerPosition = playerRoot.Position
 
-        local floorRay = FindPartOnRayWithIgnoreList(
-            workspace,
-            Ray.new(entityPos, Vector3.new(0, -10, 0)),
+        -- Floor Detection
+
+        local floorRay = workspace:FindPartOnRayWithIgnoreList(
+            Ray.new(entityPosition, Vector3.new(0, -10, 0)),
             {entityModel, Char}
         )
 
-        local playerInSight = FindPartOnRayWithIgnoreList(
-            workspace,
-            Ray.new(entityPos, rootPos - entityPos),
-            {entityModel, Char}
-        ) == nil
-
-        if floorRay and floorRay.Name == "Floor" then
+        if floorRay then
             for _, room in ipairs(currentRooms:GetChildren()) do
                 if floorRay:IsDescendantOf(room)
                     and not table.find(enteredRooms, room) then
 
-                    enteredRooms[#enteredRooms + 1] = room
+                    if floorRay.Name == "Floor"
+                        or floorRay.Name:find("Carpet") then
 
-                    task.spawn(entityTable.Debug.OnEntityEnteredRoom, room)
+                        enteredRooms[#enteredRooms + 1] = room
 
-                    if entityTable.Config.BreakLights then
-                        ModuleScripts.ModuleEvents.shatter(room)
+                        task.spawn(
+                            entityTable.Debug.OnEntityEnteredRoom,
+                            room
+                        )
+
+                        if config.BreakLights then
+                            runModuleEvent(
+                                {"shatter", "breakLights"},
+                                room
+                            )
+                        end
                     end
 
                     break
@@ -558,61 +858,47 @@ Spawner.runEntity = function(entityTable)
             end
         end
 
-        -- Camera Shake
+        -- Player Visibility
 
-        local shakeConfig = entityTable.Config.CamShake
-        local shakeMag = (
-            playerRoot.Position - entityModel.PrimaryPart.Position
-        ).Magnitude
+        local hit = workspace:FindPartOnRayWithIgnoreList(
+            Ray.new(
+                entityPosition,
+                playerPosition - entityPosition
+            ),
+            {entityModel, Char}
+        )
 
-        if shakeConfig and shakeConfig[1]
-            and shakeMag <= shakeConfig[3] then
-
-            local shakeRep = {}
-
-            for i, v in next, shakeConfig[2] do
-                shakeRep[i] = v
-            end
-
-            shakeRep[1] = shakeConfig[2][1] / shakeConfig[3]
-                * (shakeConfig[3] - shakeMag)
-
-            ModuleScripts.MainGame.camShaker.ShakeOnce(
-                ModuleScripts.MainGame.camShaker,
-                table.unpack(shakeRep)
-            )
-        end
-
-        -- Player Detection
+        local playerInSight = hit == nil
 
         if playerInSight then
-            local _, onScreen = WorldToViewportPoint(
-                Camera,
-                entityModel.PrimaryPart.Position
-            )
+            local camera = workspace.CurrentCamera or Camera
 
-            if onScreen then
-                task.spawn(entityTable.Debug.OnLookAtEntity)
+            if camera then
+                local _, onScreen = camera:WorldToViewportPoint(
+                    entityPosition
+                )
+
+                if onScreen then
+                    task.spawn(entityTable.Debug.OnLookAtEntity)
+                end
             end
 
             -- Kill Player
 
-            local victimCharacter = Char
-            local victimHumanoid = victimCharacter and victimCharacter:FindFirstChildOfClass("Humanoid")
+            local humanoid = Char:FindFirstChildOfClass("Humanoid")
 
-            if entityTable.Config.CanKill
+            local distance = (
+                playerRoot.Position - entityModel.PrimaryPart.Position
+            ).Magnitude
+
+            if config.CanKill
                 and not deathInProgress
-                and victimCharacter
-                and victimCharacter.Parent
-                and not victimCharacter:GetAttribute("IsDead")
-                and not victimCharacter:GetAttribute("Hiding")
-                and victimHumanoid
-                and victimHumanoid.Health > 0
-                and (playerRoot.Position - entityModel.PrimaryPart.Position).Magnitude
-                    <= (entityTable.Config.KillRange or 0) then
+                and humanoid
+                and humanoid.Health > 0
+                and not Char:GetAttribute("IsDead")
+                and not Char:GetAttribute("Hiding")
+                and distance <= (config.KillRange or 0) then
 
-                -- Claim the death before yielding, preventing duplicate handlers
-                -- from this entity or any other entity on the same frame.
                 deathInProgress = true
 
                 task.spawn(function()
@@ -620,44 +906,63 @@ Spawner.runEntity = function(entityTable)
                     local seekMusic = floorReplicated
                         and floorReplicated:FindFirstChild("SeekMusic")
 
+                    -- Existing entity exceptions
+
                     if workspace:FindFirstChild("SeekMovingNewClone")
-                        or (seekMusic and seekMusic:IsA("Sound") and seekMusic.Playing)
+                        or (
+                            seekMusic
+                            and seekMusic:IsA("Sound")
+                            and seekMusic.Playing
+                        )
                         or workspace:FindFirstChild("Blink")
                         or workspace:FindFirstChild("Atumalaca") then
+
                         deathInProgress = false
                         return
                     end
 
-                    if not victimCharacter.Parent
-                        or victimCharacter ~= Char
-                        or not victimHumanoid.Parent
-                        or victimHumanoid.Health <= 0 then
+                    if not Char.Parent
+                        or humanoid.Health <= 0
+                        or humanoid.Parent ~= Char then
+
                         deathInProgress = false
                         return
                     end
 
-                    victimCharacter:SetAttribute("IsDead", true)
+                    Char:SetAttribute("IsDead", true)
 
-                    for _, v in ipairs(entityModel:GetDescendants()) do
-                        if v:IsA("Sound") and v.Playing then
-                            v:Stop()
+                    -- Stop Entity Sounds
+
+                    for _, sound in ipairs(entityModel:GetDescendants()) do
+                        if sound:IsA("Sound") then
+                            sound:Stop()
                         end
                     end
 
-                    if entityTable.Config.Jumpscare
-                        and entityTable.Config.Jumpscare[1] then
-                        Spawner.runJumpscare(entityTable.Config.Jumpscare[2])
+                    -- Jumpscare
+
+                    if config.Jumpscare
+                        and config.Jumpscare[1] then
+
+                        Spawner.runJumpscare(config.Jumpscare[2])
                     end
+
+                    -- Death Callback
 
                     task.spawn(entityTable.Debug.OnDeath)
 
-                    if victimHumanoid and victimHumanoid.Parent then
-                        victimHumanoid.Health = 0
+                    -- Kill
+
+                    if humanoid.Parent then
+                        humanoid.Health = 0
                     end
+
+                    -- Death Cause
 
                     local gameStats = ReSt:FindFirstChild("GameStats")
                     local playerStats = gameStats
                         and gameStats:FindFirstChild("Player_" .. Plr.Name)
+
                     local total = playerStats and playerStats:FindFirstChild("Total")
                     local deathCause = total and total:FindFirstChild("DeathCause")
 
@@ -665,42 +970,50 @@ Spawner.runEntity = function(entityTable)
                         deathCause.Value = entityModel.Name
                     end
 
-                    if entityTable.Config.CustomDialog
-                        and #entityTable.Config.CustomDialog > 0 then
+                    -- Custom Death Dialog
+
+                    if config.CustomDialog
+                        and #config.CustomDialog > 0 then
+
                         local entityInfo = ReSt:FindFirstChild("EntityInfo")
                         local deathHint = entityInfo
                             and entityInfo:FindFirstChild("DeathHint")
 
-                        if deathHint then
-                            firesignal(
-                                deathHint.OnClientEvent,
-                                entityTable.Config.CustomDialog,
-                                "Blue"
-                            )
+                        if deathHint and firesignal then
+                            pcall(function()
+                                firesignal(
+                                    deathHint.OnClientEvent,
+                                    config.CustomDialog,
+                                    "Blue"
+                                )
+                            end)
                         end
                     end
 
+                    -- Resume Entity Sounds After Death Screen
+
                     task.spawn(function()
-                        local playerGui = Plr:WaitForChild("PlayerGui")
-                        local mainUI = playerGui:WaitForChild("MainUI")
-                        local deathPanel = mainUI:WaitForChild("DeathPanelDead")
+                        local pg = Plr:WaitForChild("PlayerGui")
+                        local ui = pg:WaitForChild("MainUI")
+                        local panel = ui:WaitForChild("DeathPanelDead")
 
                         repeat
                             task.wait()
-                        until deathPanel.Visible or not entityModel.Parent
+                        until panel.Visible or not entityModel.Parent
 
                         if not entityModel.Parent then
                             return
                         end
 
-                        for _, v in ipairs(entityModel:GetDescendants()) do
-                            if v:IsA("Sound") then
-                                local oldVolume = v.Volume
-                                v.Volume = 0
-                                v:Play()
+                        for _, sound in ipairs(entityModel:GetDescendants()) do
+                            if sound:IsA("Sound") then
+                                local oldVolume = sound.Volume
+
+                                sound.Volume = 0
+                                sound:Play()
 
                                 TS:Create(
-                                    v,
+                                    sound,
                                     TweenInfo.new(2),
                                     {Volume = oldVolume}
                                 ):Play()
@@ -710,130 +1023,121 @@ Spawner.runEntity = function(entityTable)
                 end)
             end
         end
+
+        -- Camera Shake
+
+        local shakeConfig = config.CamShake
+
+        if shakeConfig and shakeConfig[1] then
+            local mainGame = ModuleScripts.MainGame
+            local shaker = mainGame and mainGame.camShaker
+
+            if shaker then
+                local distance = (
+                    playerRoot.Position - entityModel.PrimaryPart.Position
+                ).Magnitude
+
+                if distance <= shakeConfig[3] then
+                    local shakeValues = table.clone(shakeConfig[2])
+
+                    shakeValues[1] =
+                        shakeConfig[2][1] / shakeConfig[3]
+                        * (shakeConfig[3] - distance)
+
+                    pcall(function()
+                        shaker:ShakeOnce(table.unpack(shakeValues))
+                    end)
+                end
+            end
+        end
     end)
 
     task.spawn(entityTable.Debug.OnEntityStartMoving)
 
-    -- Route Movement
-    -- Rebuild the route while moving so newly loaded rooms are included.
+    -- Route Movement (Vynixu-style node traversal)
 
-    local cyclesConfig = entityTable.Config.Cycles or {
+    local cyclesConfig = config.Cycles or {
         Min = 1,
         Max = 1,
-        WaitTime = 0
+        WaitTime = 0,
     }
 
     local minCycles = math.max(1, tonumber(cyclesConfig.Min) or 1)
     local maxCycles = math.max(minCycles, tonumber(cyclesConfig.Max) or minCycles)
+
     local totalCycles = math.random(minCycles, maxCycles)
-    local direction = backwards and -1 or 1
-    local heightOffset = 3.5 + (entityTable.Config.HeightOffset or 0)
 
     for cycle = 1, totalCycles do
-        if not entityModel.Parent then
+        if not entityModel.Parent
+            or entityModel:GetAttribute("NoAI") then
             break
         end
 
-        local visited = {}
-        local lastRouteChange = os.clock()
-        local previousRoute = nil
+        -- Refresh route to include newly loaded rooms
 
-        while entityModel.Parent do
-            local updatedNodes = collectRoute(currentRooms)
+        local updatedNodes = collectRoute(currentRooms)
 
-            if #updatedNodes == 0 then
-                task.wait(0.2)
-                if os.clock() - lastRouteChange > 8 then
-                    warn("Spawner: No route nodes became available; ending movement.")
-                    break
-                end
-                continue
-            end
-
-            local routeChanged = previousRoute == nil or #previousRoute ~= #updatedNodes
-
-            if not routeChanged then
-                for i = 1, #updatedNodes do
-                    if previousRoute[i] ~= updatedNodes[i] then
-                        routeChanged = true
-                        break
-                    end
-                end
-            end
-
-            if routeChanged then
-                previousRoute = table.clone(updatedNodes)
-                lastRouteChange = os.clock()
-            end
-
+        if #updatedNodes > 0 then
             nodes = updatedNodes
 
-            -- Pick the next node that this cycle has not visited yet.
-            local nextNode = nil
+            if backwards then
+                local inverseNodes = {}
 
-            if direction == 1 then
-                for i = 1, #nodes do
-                    local candidate = nodes[i]
-                    if candidate and candidate.Parent and not visited[candidate] then
-                        nextNode = candidate
-                        break
-                    end
-                end
-            else
                 for i = #nodes, 1, -1 do
-                    local candidate = nodes[i]
-                    if candidate and candidate.Parent and not visited[candidate] then
-                        nextNode = candidate
-                        break
-                    end
+                    inverseNodes[#inverseNodes + 1] = nodes[i]
                 end
-            end
 
-            if nextNode then
-                visited[nextNode] = true
-                lastRouteChange = os.clock()
-
-                print("Spawner: Moving to node", nextNode:GetFullName())
-
-                local moved = dragEntity(
-                    entityModel,
-                    nextNode.Position + Vector3.new(0, heightOffset, 0),
-                    entityTable.Config.Speed
-                )
-
-                if not moved and entityModel.Parent then
-                    task.wait(0.1)
-                end
-            else
-                -- All currently loaded nodes have been visited. Give the game
-                -- a moment to stream in the next room before ending this pass.
-                task.wait(0.2)
-
-                if os.clock() - lastRouteChange >= 3 then
-                    break
-                end
+                nodes = inverseNodes
             end
         end
 
-        if not entityModel.Parent then
+        -- Vynixu's Forward Movement
+
+        for i = 1, #nodes do
+            if not entityModel.Parent
+                or entityModel:GetAttribute("NoAI") then
+                break
+            end
+
+            local node = nodes[i]
+
+            if node and node.Parent then
+                if config.BreakLights then
+                    runModuleEvent(
+                        {"breakLights", "shatter"},
+                        node.Parent.Parent
+                    )
+                end
+
+                dragEntity(
+                    entityModel,
+                    node.Position + Vector3.new(0, heightOffset, 0),
+                    config.Speed
+                )
+            end
+        end
+
+        if not entityModel.Parent
+            or entityModel:GetAttribute("NoAI") then
             break
         end
 
-        -- Rebound return trip. Use the latest route, in reverse order.
-        if cyclesConfig.Max > 1 and cycle < totalCycles then
-            local returnNodes = collectRoute(currentRooms)
+        -- Vynixu's Rebound Movement
 
-            for i = #returnNodes, 1, -1 do
-                if not entityModel.Parent then
+        if maxCycles > 1 then
+            for i = #nodes, 1, -1 do
+                if not entityModel.Parent
+                    or entityModel:GetAttribute("NoAI") then
                     break
                 end
 
-                local node = returnNodes[i]
+                local node = nodes[i]
+
                 if node and node.Parent then
                     dragEntity(
                         entityModel,
                         node.Position + Vector3.new(0, heightOffset, 0),
-                        entityTable.Config.Speed
+                        config.Speed
                     )
                 end
             end
@@ -848,44 +1152,36 @@ Spawner.runEntity = function(entityTable)
 
     -- Cleanup
 
-    if entityModel:GetAttribute("NoAI") then
-        return
-    end
-
-    for _, connection in next, entityConnections do
-        if connection and connection.Connected then
-            connection:Disconnect()
-        end
-    end
-
-    task.spawn(entityTable.Debug.OnEntityDespawned)
-
-    if entityModel.PrimaryPart then
-        entityModel.PrimaryPart.Anchored = false
-        entityModel.PrimaryPart.CanCollide = false
-    end
-
-    task.wait(6)
-
-    safeDestroy(entityModel)
-    EntityConnections[entityModel] = nil
+    cleanupEntity(entityModel, entityTable)
 end
 
 -- Jumpscare
 
 Spawner.runJumpscare = function(config)
+    if type(config) ~= "table" then
+        return
+    end
+
     local image1 = LoadCustomAsset(config.Image1)
     local image2 = LoadCustomAsset(config.Image2)
 
-    local sound1, sound2 = nil, nil
+    local sound1, sound2
 
-    if config.Sound1 then
+    -- Sounds
+
+    if config.Tease and config.Tease[1] and config.Sound1 then
         sound1 = loadSound(config.Sound1)
+
+        if sound1 then
+            sound1:Play()
+        end
     end
 
     if config.Sound2 then
         sound2 = loadSound(config.Sound2)
     end
+
+    -- UI
 
     local JumpscareGui = Instance.new("ScreenGui")
     local Background = Instance.new("Frame")
@@ -894,9 +1190,10 @@ Spawner.runJumpscare = function(config)
     JumpscareGui.Name = "JumpscareGui"
     JumpscareGui.IgnoreGuiInset = true
     JumpscareGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    JumpscareGui.DisplayOrder = 999999
 
     Background.Name = "Background"
-    Background.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    Background.BackgroundColor3 = Color3.new(0, 0, 0)
     Background.BorderSizePixel = 0
     Background.Size = UDim2.new(1, 0, 1, 0)
     Background.ZIndex = 999
@@ -908,6 +1205,7 @@ Spawner.runJumpscare = function(config)
     Face.ResampleMode = Enum.ResamplerMode.Pixelated
     Face.Size = UDim2.new(0, 150, 0, 150)
     Face.Image = image1
+    Face.ZIndex = 1000
 
     Face.Parent = Background
     Background.Parent = JumpscareGui
@@ -915,22 +1213,25 @@ Spawner.runJumpscare = function(config)
 
     -- Tease
 
-    local teaseConfig = config.Tease
-    local absHeight = JumpscareGui.AbsoluteSize.Y
-    local minTeaseSize = absHeight / 5
-    local maxTeaseSize = absHeight / 2.5
+    local tease = config.Tease or {false, Min = 0, Max = 0}
 
-    if teaseConfig[1] then
-        local teaseAmount = math.random(teaseConfig.Min, teaseConfig.Max)
+    if tease[1] then
+        local minTease = math.max(1, tonumber(tease.Min) or 1)
+        local maxTease = math.max(minTease, tonumber(tease.Max) or minTease)
 
-        if sound1 then
-            sound1:Play()
-        end
+        local teaseAmount = math.random(minTease, maxTease)
 
-        for _ = teaseConfig.Min, teaseAmount do
+        local minSize = 150
+        local maxSize = 300
+
+        for _ = 1, teaseAmount do
+            if not JumpscareGui.Parent then
+                break
+            end
+
             task.wait(math.random(100, 200) / 100)
 
-            local growFactor = (maxTeaseSize - minTeaseSize) / teaseAmount
+            local growFactor = (maxSize - minSize) / teaseAmount
 
             Face.Size = UDim2.new(
                 0,
@@ -945,13 +1246,15 @@ Spawner.runJumpscare = function(config)
 
     -- Flashing
 
-    if config.Flashing[1] then
+    local flashing = config.Flashing or {false, Color3.new(1, 1, 1)}
+
+    if flashing[1] then
         task.spawn(function()
             while JumpscareGui.Parent do
-                Background.BackgroundColor3 = config.Flashing[2]
+                Background.BackgroundColor3 = flashing[2]
                 task.wait(math.random(25, 100) / 1000)
 
-                if not Background.Parent then
+                if not JumpscareGui.Parent then
                     break
                 end
 
@@ -961,7 +1264,7 @@ Spawner.runJumpscare = function(config)
         end)
     end
 
-    -- Shaking
+    -- Shake
 
     if config.Shake then
         task.spawn(function()
@@ -976,30 +1279,46 @@ Spawner.runJumpscare = function(config)
                 )
 
                 Face.Rotation = math.random(-5, 5)
+
                 task.wait()
             end
         end)
     end
 
-    -- Jumpscare
+    -- Main Jumpscare
 
     Face.Image = image2
-    Face.Size = UDim2.new(0, maxTeaseSize, 0, maxTeaseSize)
+
+    local screenHeight = JumpscareGui.AbsoluteSize.Y
+
+    if screenHeight <= 0 then
+        screenHeight = 720
+    end
+
+    Face.Size = UDim2.new(0, 300, 0, 300)
 
     if sound2 then
         sound2:Play()
     end
 
-    TS:Create(
+    local tween = TS:Create(
         Face,
         TweenInfo.new(0.75),
         {
-            Size = UDim2.new(0, absHeight * 3, 0, absHeight * 3),
-            ImageTransparency = 0.5
+            Size = UDim2.new(
+                0,
+                screenHeight * 3,
+                0,
+                screenHeight * 3
+            ),
+            ImageTransparency = 0.5,
         }
-    ):Play()
+    )
 
+    tween:Play()
     task.wait(0.75)
+
+    -- Cleanup
 
     safeDestroy(JumpscareGui)
     safeDestroy(sound1)
@@ -1009,6 +1328,8 @@ end
 -- Setup
 
 Plr.CharacterAdded:Connect(onCharacterAdded)
+
+-- Prevent PathfindNodes from disappearing permanently
 
 local executorEnv = getgenv and getgenv() or _G
 
@@ -1021,7 +1342,14 @@ if not executorEnv.SpawnerSetup then
 
             if parent then
                 local clone = des:Clone()
-                clone.Parent = parent
+
+                task.defer(function()
+                    if parent.Parent and not parent:FindFirstChild("PathfindNodes") then
+                        clone.Parent = parent
+                    else
+                        safeDestroy(clone)
+                    end
+                end)
             end
         end
     end)
