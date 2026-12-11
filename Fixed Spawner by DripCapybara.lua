@@ -60,6 +60,24 @@ local function getPlayerRoot()
         or Char:FindFirstChild("Head")
 end
 
+-- Death Music
+
+local function getBlueDeathMusic()
+    local playerGui = Plr:FindFirstChildOfClass("PlayerGui")
+    local mainUI = playerGui and playerGui:FindFirstChild("MainUI")
+    local initiator = mainUI and mainUI:FindFirstChild("Initiator")
+    local mainGame = initiator and initiator:FindFirstChild("Main_Game")
+    local health = mainGame and mainGame:FindFirstChild("Health")
+    local music = health and health:FindFirstChild("Music")
+    local blue = music and music:FindFirstChild("Blue")
+
+    if blue and blue:IsA("Sound") then
+        return blue
+    end
+
+    return nil
+end
+
 -- Asset Loader
 
 local function LoadCustomAsset(asset)
@@ -381,6 +399,7 @@ Spawner.createEntity = function(config)
             warn("Spawner: Failed to download model file:", downloadError)
             return nil
         end
+
         local getAsset = getcustomasset or getsynasset
 
         if not getAsset then
@@ -524,21 +543,10 @@ Spawner.runEntity = function(entityTable)
 
     task.spawn(entityTable.Debug.OnEntitySpawned)
 
-    -- Mute on death screen
+    -- Mute while death music is playing
 
-    local PlayerGui = Plr:FindFirstChildOfClass("PlayerGui")
-    local MainUI = PlayerGui and PlayerGui:FindFirstChild("MainUI")
-    local Death = MainUI and MainUI:FindFirstChild("Death")
-    local HelpfulDialogue = Death and Death:FindFirstChild("HelpfulDialogue")
-    local DeathPanelDead = MainUI and MainUI:FindFirstChild("DeathPanelDead")
-
-    local OnDeathScreen = false
-
-    if HelpfulDialogue and HelpfulDialogue:IsA("GuiObject")
-        and DeathPanelDead and DeathPanelDead:IsA("GuiObject") then
-
-        OnDeathScreen = HelpfulDialogue.Visible and not DeathPanelDead.Visible
-    end
+    local BlueMusic = getBlueDeathMusic()
+    local OnDeathScreen = BlueMusic and BlueMusic.IsPlaying or false
 
     if CG:FindFirstChild("JumpscareGui") or OnDeathScreen then
         for _, v in ipairs(entityModel:GetDescendants()) do
@@ -735,14 +743,17 @@ Spawner.runEntity = function(entityTable)
                             )
                         end
                     end
-                    task.spawn(function()
-                        local playerGui = Plr:WaitForChild("PlayerGui")
-                        local mainUI = playerGui:WaitForChild("MainUI")
-                        local deathPanel = mainUI:WaitForChild("DeathPanelDead")
 
-                        repeat
-                            task.wait()
-                        until deathPanel.Visible or not entityModel.Parent
+                    -- Wait for Blue death music to stop, then play entity sounds.
+
+                    task.spawn(function()
+                        local blueMusic = getBlueDeathMusic()
+
+                        if blueMusic then
+                            repeat
+                                task.wait(0.1)
+                            until not blueMusic.IsPlaying or not entityModel.Parent
+                        end
 
                         if not entityModel.Parent then
                             return
@@ -751,6 +762,7 @@ Spawner.runEntity = function(entityTable)
                         for _, v in ipairs(entityModel:GetDescendants()) do
                             if v:IsA("Sound") then
                                 local oldVolume = v.Volume
+
                                 v.Volume = 0
                                 v:Play()
 
