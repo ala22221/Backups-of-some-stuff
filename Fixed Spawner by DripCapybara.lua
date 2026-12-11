@@ -1,4 +1,3 @@
-
 -- Services
 
 local Players = game:GetService("Players")
@@ -34,8 +33,6 @@ local ModuleScripts = {
 local EntityConnections = {}
 local Spawner = {}
 
--- Shared death lock: only one entity handles a given character death.
--- It resets when the player respawns, allowing any remaining entity to kill again.
 local deathInProgress = false
 
 -- Safe Destroy
@@ -133,8 +130,6 @@ local function loadSound(soundData)
 end
 
 -- Entity Movement
--- Move the entire model with PivotTo instead of tweening only its PrimaryPart.
--- This also works for models whose other parts are not welded to the PrimaryPart.
 
 local function dragEntity(entityModel, pos, speed)
     if not entityModel or not entityModel.Parent or not entityModel.PrimaryPart then
@@ -147,16 +142,15 @@ local function dragEntity(entityModel, pos, speed)
         return false
     end
 
-    -- Keep the original spawner's movement method: tween the PrimaryPart's
-    -- Position directly. This avoids changing the movement feel to a model-pivot
-    -- tween and preserves the original constant-speed travel between nodes.
     local primaryPart = entityModel.PrimaryPart
     local distance = (primaryPart.Position - pos).Magnitude
+
     if distance <= 0.01 then
         return true
     end
 
     local duration = math.max(distance / speed, 0.03)
+
     local tween = TS:Create(
         primaryPart,
         TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
@@ -164,6 +158,7 @@ local function dragEntity(entityModel, pos, speed)
     )
 
     tween:Play()
+
     local playbackState = tween.Completed:Wait()
     tween:Destroy()
 
@@ -326,24 +321,104 @@ Spawner.createEntity = function(config)
     config.Speed = StaticRushSpeed / 100 * config.Speed
 
     local function GetGitModel(ModelUrl, ModelName)
-        if ModelUrl:match("rbxassetid://") then
-            local objects = game:GetObjects(ModelUrl)
-            return objects and objects[1]
+        if ModelUrl == nil then
+            warn("Spawner: Model is nil!")
+            return nil
         end
 
-        if not isfile(ModelName .. ".txt") then
-            writefile(ModelName .. ".txt", game:HttpGet(ModelUrl))
+        -- Accept numeric IDs, string IDs, and rbxassetid:// IDs.
+
+        local modelSource = tostring(ModelUrl):match("^%s*(.-)%s*$")
+
+        local assetId = modelSource:match("^rbxassetid://(%d+)$")
+            or modelSource:match("^(%d+)$")
+
+        if assetId then
+            local assetUri = "rbxassetid://" .. assetId
+
+            local success, objects = pcall(function()
+                return game:GetObjects(assetUri)
+            end)
+
+            if not success then
+                warn("Spawner: Could not load Roblox model asset:", assetUri, objects)
+                return nil
+            end
+
+            local model = objects and objects[1]
+
+            if not model then
+                warn("Spawner: Roblox asset returned no objects:", assetUri)
+                return nil
+            end
+
+            if not model:IsA("Model") then
+                warn("Spawner: Roblox asset is not a Model:", model.ClassName)
+                safeDestroy(model)
+                return nil
+            end
+
+            model.Name = ModelName
+            return model
         end
 
-        local asset = (getcustomasset or getsynasset)(ModelName .. ".txt")
-        local objects = game:GetObjects(asset)
+        -- Keep support for GitHub/raw file URLs.
+
+        if not modelSource:match("^https?://") then
+            warn("Spawner: Model must be an asset ID or a valid HTTP(S) model URL:", modelSource)
+            return nil
+        end
+
+        local fileName = ModelName .. ".txt"
+
+        local downloaded, downloadError = pcall(function()
+            if not isfile(fileName) then
+                writefile(fileName, game:HttpGet(modelSource))
+            end
+        end)
+
+        if not downloaded then
+            warn("Spawner: Failed to download model file:", downloadError)
+            return nil
+        end
+        local getAsset = getcustomasset or getsynasset
+
+        if not getAsset then
+            warn("Spawner: getcustomasset/getsynasset is unavailable for URL models.")
+            return nil
+        end
+
+        local assetSuccess, assetUri = pcall(getAsset, fileName)
+
+        if not assetSuccess then
+            warn("Spawner: Could not create custom asset from downloaded model:", assetUri)
+            return nil
+        end
+
+        local loadSuccess, objects = pcall(function()
+            return game:GetObjects(assetUri)
+        end)
+
+        if not loadSuccess then
+            warn("Spawner: Could not load downloaded model:", objects)
+            return nil
+        end
+
         local model = objects and objects[1]
 
-        if model then
+        if model and model:IsA("Model") then
             model.Name = ModelName
+            return model
         end
 
-        return model
+        if model then
+            warn("Spawner: Downloaded asset is not a Model:", model.ClassName)
+            safeDestroy(model)
+        else
+            warn("Spawner: Downloaded asset returned no objects.")
+        end
+
+        return nil
     end
 
     local entityModel = GetGitModel(
@@ -594,8 +669,6 @@ Spawner.runEntity = function(entityTable)
                 and (playerRoot.Position - entityModel.PrimaryPart.Position).Magnitude
                     <= (entityTable.Config.KillRange or 0) then
 
-                -- Claim the death before yielding, preventing duplicate handlers
-                -- from this entity or any other entity on the same frame.
                 deathInProgress = true
 
                 task.spawn(function()
@@ -662,7 +735,6 @@ Spawner.runEntity = function(entityTable)
                             )
                         end
                     end
-
                     task.spawn(function()
                         local playerGui = Plr:WaitForChild("PlayerGui")
                         local mainUI = playerGui:WaitForChild("MainUI")
@@ -698,8 +770,6 @@ Spawner.runEntity = function(entityTable)
     task.spawn(entityTable.Debug.OnEntityStartMoving)
 
     -- Route Movement
-    -- Keep the original node-to-node tween movement, but refresh the route
-    -- while running so rooms generated later are picked up without restarting.
 
     local cyclesConfig = entityTable.Config.Cycles or {
         Min = 1,
@@ -715,19 +785,19 @@ Spawner.runEntity = function(entityTable)
 
     local function getRouteEdgeTarget()
         local rooms = sortRooms(currentRooms:GetChildren())
+
         if #rooms == 0 then
             return nil
         end
 
-        -- When the currently loaded nodes run out, carry the entity to the
-        -- physical room boundary instead of leaving it parked at the last
-        -- PathfindNode. The next room's nodes will be picked up on the next scan.
         local edgeRoom = direction == 1 and rooms[#rooms] or rooms[1]
+
         if not edgeRoom then
             return nil
         end
 
         local edgePart
+
         if direction == 1 then
             edgePart = edgeRoom:FindFirstChild("RoomExit")
                 or edgeRoom:FindFirstChild("RoomEnd")
@@ -758,14 +828,17 @@ Spawner.runEntity = function(entityTable)
 
             if #updatedNodes == 0 then
                 task.wait(0.1)
+
                 if os.clock() - lastProgress >= 12 then
                     warn("Spawner: No route nodes became available for 12 seconds; ending movement.")
                     break
                 end
+
                 continue
             end
 
             local routeChanged = previousRoute == nil or #previousRoute ~= #updatedNodes
+
             if not routeChanged then
                 for i = 1, #updatedNodes do
                     if previousRoute[i] ~= updatedNodes[i] then
@@ -787,6 +860,7 @@ Spawner.runEntity = function(entityTable)
             if direction == 1 then
                 for i = 1, #nodes do
                     local candidate = nodes[i]
+
                     if candidate and candidate.Parent and not visited[candidate] then
                         nextNode = candidate
                         break
@@ -795,6 +869,7 @@ Spawner.runEntity = function(entityTable)
             else
                 for i = #nodes, 1, -1 do
                     local candidate = nodes[i]
+
                     if candidate and candidate.Parent and not visited[candidate] then
                         nextNode = candidate
                         break
@@ -808,6 +883,7 @@ Spawner.runEntity = function(entityTable)
                 lastEdgeTarget = nil
 
                 print("Spawner: Moving to node", nextNode:GetFullName())
+
                 local moved = dragEntity(
                     entityModel,
                     nextNode.Position + Vector3.new(0, heightOffset, 0),
@@ -818,24 +894,29 @@ Spawner.runEntity = function(entityTable)
                     task.wait(0.05)
                 end
             else
-                -- All nodes in loaded rooms have been visited. Move to the
-                -- room exit/start once, then wait briefly for the next room to
-                -- stream in. Do not repeatedly tween to the same boundary.
+                -- Move to the room boundary while waiting for new rooms.
+
                 local edgeTarget = getRouteEdgeTarget()
+
                 if edgeTarget and edgeTarget ~= lastEdgeTarget and edgeTarget.Parent then
                     lastEdgeTarget = edgeTarget
+
                     local edgePosition = edgeTarget.Position
                         + Vector3.new(0, heightOffset, 0)
+
                     if (entityModel.PrimaryPart.Position - edgePosition).Magnitude > 1 then
-                        dragEntity(entityModel, edgePosition, entityTable.Config.Speed)
+                        dragEntity(
+                            entityModel,
+                            edgePosition,
+                            entityTable.Config.Speed
+                        )
+
                         lastProgress = os.clock()
                     end
                 end
 
                 task.wait(0.1)
 
-                -- Give the game time to generate/stream the next room. As soon
-                -- as its nodes appear, the loop resumes the normal node route.
                 if os.clock() - lastProgress >= 12 then
                     warn("Spawner: No new route nodes appeared for 12 seconds; ending movement.")
                     break
@@ -847,7 +928,8 @@ Spawner.runEntity = function(entityTable)
             break
         end
 
-        -- Rebound return trip. Use the latest route, in reverse order.
+        -- Rebound return trip
+
         if cyclesConfig.Max > 1 and cycle < totalCycles then
             local returnNodes = collectRoute(currentRooms)
 
@@ -857,6 +939,7 @@ Spawner.runEntity = function(entityTable)
                 end
 
                 local node = returnNodes[i]
+
                 if node and node.Parent then
                     dragEntity(
                         entityModel,
